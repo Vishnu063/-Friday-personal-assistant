@@ -26,7 +26,10 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
     private var playback = 0
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
-    private var pendingSpeech: String? = null
+    private var turn = 0
+    private var streaming = false
+    private var spokenOffset = 0
+    private val engineTimeout = Handler(Looper.getMainLooper())
     private var ready = false
     private var closed = false
     private var session = 0
@@ -86,7 +89,8 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
     val onDevice get() = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
     private fun createTts() {
         val generation = ++speechGeneration
-        timers.postDelayed({
+        engineTimeout.removeCallbacksAndMessages(null)
+        engineTimeout.postDelayed({
             if (generation == speechGeneration && !ready && !closed && tts != null) {
                 releaseSpeech()
                 status("Speech engine did not start. Check Android text-to-speech settings.")
@@ -94,28 +98,26 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
         }, 10000)
         tts = TextToSpeech(context) { code -> handler.post {
             if (!closed && generation == speechGeneration) {
+                engineTimeout.removeCallbacksAndMessages(null)
                 ready = code == TextToSpeech.SUCCESS
-                val queued = pendingSpeech; pendingSpeech = null
                 if (!ready) {
-                    tts?.shutdown(); tts = null
+                    clearPlayback(); tts?.shutdown(); tts = null
                     status("Install or select an Android text-to-speech engine, then retry.")
-                } else if (queued != null && foreground) speak(queued)
+                } else if (foreground && chunks.isNotEmpty()) startPlayback()
+                else if (!foreground) clearPlayback()
             }
         } }
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) { handler.post { if (id == utterance && foreground) status("Speaking • tap mic to interrupt") } }
             override fun onDone(id: String?) { handler.post {
                 if (id == utterance && foreground && !closed) {
-                    if (chunks.isNotEmpty()) playChunk(TextToSpeech.QUEUE_ADD)
-                    else {
-                        status("Ready")
-                        if (conversation) timers.postDelayed({ if (conversation && foreground && id == utterance) listen() }, 600)
-                        else timers.postDelayed({ if (!conversation && id == utterance) releaseSpeech() }, 30000)
-                    }
+                    utterance = ""
+                    if (chunks.isNotEmpty()) startPlayback()
+                    else finishPlayback()
                 }
             } }
             @Deprecated("Android callback") override fun onError(id: String?) { handler.post {
-                if (id == utterance && !closed) { chunks.clear(); utterance = ""; conversation = false; tts?.stop(); status("Speech playback failed. Check your voice engine and retry.") }
+                if (id == utterance && !closed) { clearPlayback(); conversation = false; status("Speech playback failed. Check your voice engine and retry.") }
             } }
         })
     }
@@ -129,8 +131,7 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
         releaseRecognizer()
         listening = true
         status("Starting microphone…")
-        utterance = ""; pendingSpeech = null; chunks.clear()
-        timers.removeCallbacksAndMessages(null); tts?.stop()
+        clearPlayback()
         if (!local && !SpeechRecognizer.isRecognitionAvailable(context)) { endInput(); status("No speech recognizer installed. You can type instead."); return }
         if (quiet) {
             focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
@@ -153,7 +154,7 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
             }
             status(when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that. Tap mic to retry."
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow microphone access for Friday in Android settings."
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is needed. Allow access for Friday in Android settings."
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "Install the $language recognition pack or change Friday's language."
                 SpeechRecognizer.ERROR_AUDIO -> "Microphone unavailable. Close other recording apps and retry."
                 else -> "Voice unavailable (code $error). Check Android speech services and retry."
@@ -218,26 +219,85 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
         if (!foreground || closed || text.isBlank()) return
         session++
         if (listening) releaseRecognizer()
-        if (tts == null || (!ready && pendingSpeech == null)) {
-            tts?.shutdown(); tts = null
-            pendingSpeech = text
-            status("Preparing speech…")
-            runCatching { createTts() }.onFailure { pendingSpeech = null; tts = null; ready = false; status("Could not start the speech engine. Check Android voice settings.") }
+        clearPlayback()
+        enqueue(text)
+    }
+
+    fun beginReply(): Int {
+        session++
+        if (listening) releaseRecognizer()
+        clearPlayback()
+        if (!foreground || closed) return turn
+        streaming = true
+        ensureSpeechEngine()
+        return turn
+    }
+
+    fun updateReply(reply: Int, text: String?, finished: Boolean) {
+        if (reply != turn || !streaming || !foreground || closed) return
+        if (text == null) {
+            clearPlayback()
             return
         }
-        if (!ready) { pendingSpeech = text; return }
-        val engine = tts ?: return
+        if (text.length < spokenOffset) { clearPlayback(); return }
+        val end = if (finished) text.length else SpeechText.completePrefix(text, spokenOffset)
+        val part = text.substring(spokenOffset, end)
+        spokenOffset = end
+        streaming = !finished
+        if (part.isNotBlank()) enqueue(part)
+        else if (finished && utterance.isEmpty() && chunks.isEmpty()) finishPlayback()
+    }
+
+    private fun clearPlayback() {
+        turn++
+        streaming = false
+        spokenOffset = 0
+        utterance = ""
+        chunks.clear()
         timers.removeCallbacksAndMessages(null)
-        utterance = ""; chunks.clear(); engine.stop()
-        val spokenLanguage = FridayTools.voiceLanguage(text, language, autoLanguage)
-        if (engine.setLanguage(Locale.forLanguageTag(spokenLanguage)) < 0) { status("Install the $spokenLanguage voice in Android TTS settings."); return }
+        tts?.stop()
+    }
+
+    private fun finishPlayback() {
+        if (streaming) return
+        status("Ready")
+        val completedTurn = turn
+        if (conversation) {
+            timers.postDelayed({
+                if (conversation && foreground && turn == completedTurn) listen()
+            }, 250)
+        } else {
+            timers.postDelayed({ if (!conversation && turn == completedTurn) releaseSpeech() }, 30000)
+        }
+    }
+
+    private fun enqueue(text: String) {
+        chunks.addAll(SpeechText.chunks(text, TextToSpeech.getMaxSpeechInputLength()))
+        ensureSpeechEngine()
+        if (ready && utterance.isEmpty()) startPlayback()
+    }
+
+    private fun ensureSpeechEngine() {
+        if (tts == null) {
+            status("Preparing speech…")
+            runCatching { createTts() }.onFailure {
+                clearPlayback(); tts = null; ready = false
+                status("Could not start the speech engine. Check Android voice settings.")
+            }
+        }
+    }
+
+    private fun startPlayback() {
+        val engine = tts ?: return
+        val spokenLanguage = FridayTools.voiceLanguage(chunks.first(), language, autoLanguage)
+        if (engine.setLanguage(Locale.forLanguageTag(spokenLanguage)) < 0) { clearPlayback(); status("Install the $spokenLanguage voice in Android TTS settings."); return }
         if (offlineOnly) {
             val local = engine.voices?.firstOrNull { !it.isNetworkConnectionRequired && it.locale.language == Locale.forLanguageTag(spokenLanguage).language }
-            if (local == null) { status("No offline TTS voice for $spokenLanguage. Install one in Android voice settings."); return }; if (engine.setVoice(local) != TextToSpeech.SUCCESS) { status("Unable to load the offline voice for $spokenLanguage."); return }
+            if (local == null) { clearPlayback(); status("No offline TTS voice for $spokenLanguage. Install one in Android voice settings."); return }
+            if (engine.setVoice(local) == TextToSpeech.ERROR) { clearPlayback(); status("Could not activate the offline voice for $spokenLanguage."); return }
         }
         engine.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         engine.setSpeechRate(rate.coerceIn(.6f, 1.4f))
-        chunks.addAll(SpeechText.chunks(text, TextToSpeech.getMaxSpeechInputLength()))
         playChunk(TextToSpeech.QUEUE_FLUSH)
     }
     private fun playChunk(mode: Int) {
@@ -245,18 +305,16 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
         if (!foreground || closed || chunks.isEmpty()) return
         utterance = "friday-${++playback}"
         if (engine.speak(chunks.removeFirst(), mode, null, utterance) == TextToSpeech.ERROR) {
-            chunks.clear(); utterance = ""; conversation = false
+            clearPlayback(); conversation = false
             status("Speech engine could not play this reply. Check Android voice settings.")
         }
     }
     fun stop() {
         session++
         releaseRecognizer()
-        utterance = ""; pendingSpeech = null; chunks.clear(); conversation = false
-        timers.removeCallbacksAndMessages(null)
-        tts?.stop(); status("Ready")
+        clearPlayback(); conversation = false; status("Ready")
     }
-    fun releaseSpeech() { stop(); speechGeneration++; tts?.shutdown(); tts = null; ready = false }
+    fun releaseSpeech() { engineTimeout.removeCallbacksAndMessages(null); stop(); speechGeneration++; tts?.shutdown(); tts = null; ready = false }
     fun health() = "Recognition: ${if (onDevice) "on-device available" else if (SpeechRecognizer.isRecognitionAvailable(context)) "system provider available" else "missing"}\nTTS: ${if (ready) "loaded" else "loads when needed"}"
     fun destroy() { closed = true; releaseSpeech(); handler.removeCallbacksAndMessages(null); tone?.release(); tone = null }
 }

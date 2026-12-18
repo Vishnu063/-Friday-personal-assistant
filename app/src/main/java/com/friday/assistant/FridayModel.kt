@@ -154,11 +154,18 @@ class FridayModel(application: Application) : AndroidViewModel(application) {
         refresh()
     }
     fun edit(entry: Entry, text: String) { if (text.isNotBlank()) { store.edit(entry, text.trim()); refresh() } }
-    fun reply(text: String, persist: Boolean = true, ai: Boolean = false) {
+    private var replyJob: Job? = null
+    fun stopReply(): Job? {
+        val active = replyJob
+        active?.cancel()
+        brain.stop()
+        return active
+    }
+    fun reply(text: String, persist: Boolean = true, ai: Boolean = false, speak: Boolean = true) {
         val role = if (ai) "Friday • AI suggestion" else "Friday"
         messages = (messages + ChatLine(role, text)).takeLast(40)
         if (persist && !privacyMode) store.chat(role, text)
-        speechText = if (foreground && speakReplies) text else ""
+        speechText = if (foreground && speakReplies && speak) text else ""
         speechRequest++
     }
     fun addReminder(task: String, due: Long) {
@@ -174,7 +181,7 @@ class FridayModel(application: Application) : AndroidViewModel(application) {
         val count = store.countOpenTasks()
         return if (tasks.isEmpty()) "Your task list is clear. What would you like to work on today?" else "You have $count open tasks:\n" + tasks.take(8).joinToString("\n") { "• ${it.text}" }
     }
-    fun ask(question: String, ephemeral: Boolean = false) {
+    fun ask(question: String, ephemeral: Boolean = false, onSpeech: ((String?, Boolean) -> Unit)? = null) {
         if (busy || question.isBlank()) return
         val privateTurn = ephemeral || privacyMode
         val history = if (privateTurn) emptyList() else store.chats(limit = 4)
@@ -183,19 +190,23 @@ class FridayModel(application: Application) : AndroidViewModel(application) {
         idleJob?.cancel(); brain.compact = compactMode
         brain.tone = tone
         busy = true; streaming = ""
-        viewModelScope.launch {
+        replyJob = viewModelScope.launch {
             try {
-                val answer = brain.answer(question, if (privateTurn) emptyList() else history, if (useMemory && !privateTurn) MemoryPolicy.select(question, store.memoryCandidates()) else emptyList()) { partial -> withContext(Dispatchers.Main) { streaming = partial } }
-                reply(answer, !privateTurn, ai = true)
+                val answer = brain.answer(question, if (privateTurn) emptyList() else history, if (useMemory && !privateTurn) MemoryPolicy.select(question, store.memoryCandidates()) else emptyList()) { partial -> withContext(Dispatchers.Main) { streaming = partial; onSpeech?.invoke(partial, false) } }
+                reply(answer, !privateTurn, ai = true, speak = onSpeech == null)
+                onSpeech?.invoke(answer, true)
             } catch (error: CancellationException) {
+                onSpeech?.invoke(null, true)
+                if (kotlin.coroutines.coroutineContext[Job]?.isActive == false) return@launch
                 notice = "AI response was cancelled. Try a shorter question, check Diagnostics → model test, or use Search."
                 reply("I couldn't finish that response. My local AI was interrupted. Please try again or use Search.", persist = false)
             } catch (error: Exception) {
+                onSpeech?.invoke(null, true)
                 notice = "Local AI error: " + (error.message?.take(170) ?: "Try Diagnostics → model test.")
                 reply("I couldn't generate a reply. Check Diagnostics → model test, or use Search for web results.", persist = false)
             }
-            catch (error: LinkageError) { notice = "The local AI runtime is not compatible with this device. Other tools remain available." }
-            finally { busy = false; streaming = ""; aiLoaded = brain.loaded; scheduleRelease() }
+            catch (error: LinkageError) { onSpeech?.invoke(null, true); notice = "The local AI runtime is not compatible with this device. Other tools remain available." }
+            finally { replyJob = null; busy = false; streaming = ""; aiLoaded = brain.loaded; scheduleRelease() }
         }
     }
     fun importModel(uri: Uri) {

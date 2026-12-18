@@ -78,6 +78,7 @@ class MainActivity : FragmentActivity() {
     private var longDictation by mutableStateOf(false)
     private var reviewTarget: ((String) -> Unit)? = null
     private var voiceStatus by mutableStateOf("Ready")
+    private var resumeMic = 0
     private var permissionPage = -1
     private var voiceMode by mutableStateOf(false)
     private var backgroundSession = false
@@ -203,6 +204,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() { super.onResume(); permissionEpoch++ }
     override fun onStart() { super.onStart(); if (::voice.isInitialized) { voice.foreground = !vm.appLock || sessionUnlocked || backgroundSession; vm.foreground(true) } }
     override fun onStop() {
+        resumeMic++
         if (::voice.isInitialized) {
             val keepVoiceSession = backgroundSession && !vm.appLock
             voice.foreground = keepVoiceSession
@@ -326,8 +328,27 @@ class MainActivity : FragmentActivity() {
         permissionPage = page
         microphone.launch(Manifest.permission.RECORD_AUDIO)
     }
+    private fun stopResponse() {
+        resumeMic++
+        voice.stop()
+        vm.stopReply()
+    }
     private fun beginListening() {
-        if (vm.busy) { vm.brain.stop(); vm.notice = "Stopping generation. Tap the mic again when it finishes."; return }
+        if (vm.busy) {
+            voice.stop()
+            val job = vm.stopReply()
+            if (job == null || (dictation.hold && voiceTarget == null)) {
+                vm.notice = "Tap the microphone when the current operation finishes."
+                return
+            }
+            val requestedPage = page
+            val request = ++resumeMic
+            lifecycleScope.launch {
+                job.join()
+                if (request == resumeMic && page == requestedPage && voice.foreground && sessionUnlocked && !vm.busy && !voice.listening) beginListening()
+            }
+            return
+        }
         voice.conversation = voiceMode
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             ensureBackgroundVoiceSession()
@@ -387,6 +408,7 @@ class MainActivity : FragmentActivity() {
     }
     private fun submit(raw: String) {
         if (raw.isBlank() || vm.busy) return
+        resumeMic++
         voice.stop(); voice.conversation = voiceMode
         val direct = FridayTools.direct(raw)
         val normalized = direct.lowercase(java.util.Locale.ROOT).trimEnd('.', '?', '!', '।')
@@ -435,7 +457,13 @@ class MainActivity : FragmentActivity() {
             Command.Help -> vm.reply("I can save notes, remember preferences, manage tasks, set reminders, open apps, show your day and help with documents. Try: note buy groceries; remind me in 10 minutes to study; show my notes; what time is it. These work without AI. Phone actions still need Android permission/authentication.")
             Command.DateTime -> vm.reply(DateFormat.getDateTimeInstance().format(Date()))
             is Command.ListItems -> { if (!voiceMode) page = if (command.kind == "task") 1 else 2; vm.reply(vm.basicList(command.kind), persist = false) }
-            Command.Chat -> vm.ask(raw)
+            Command.Chat -> {
+                if (vm.speakReplies) {
+                    val speaker = voice
+                    val turn = speaker.beginReply()
+                    vm.ask(raw, onSpeech = { text, finished -> speaker.updateReply(turn, text, finished) })
+                } else vm.ask(raw)
+            }
         }
     }
     private fun chooseApp(name: String) {
@@ -472,8 +500,8 @@ class MainActivity : FragmentActivity() {
                     } else Box(Modifier.size(34.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = .14f), CircleShape), contentAlignment = Alignment.Center) { Text("F", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) { Text("FRIDAY", fontWeight = FontWeight.Bold, letterSpacing = 4.sp); Text(when { vm.busy -> "Thinking locally…"; voiceStatus.startsWith("Speaking") -> "Speaking"; voice.listening -> "Microphone active"; else -> "Your space. Your assistant." }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    if (voice.listening || voiceStatus.startsWith("Speaking") || voiceMode || voiceStatus.startsWith("Preparing speech")) {
-                        TextButton(onClick = { voice.stop(); voiceMode = false; stopVoiceSession(); voiceTarget = null }) { Text("Stop voice") }
+                    if (voice.listening || voiceStatus.startsWith("Speaking") || voiceMode || voiceStatus.startsWith("Preparing speech") || vm.busy) {
+                        TextButton(onClick = { resumeMic++; voice.stop(); voiceMode = false; stopVoiceSession(); voiceTarget = null }) { Text("Stop voice") }
                     }
                     IconButton(onClick = { page = 4 }) { Icon(Icons.Outlined.Settings, "Settings") }
                 }
@@ -532,7 +560,7 @@ class MainActivity : FragmentActivity() {
                                 })
                             }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Mic, "Hold to speak, release to finish") }
                         } else FilledIconButton(onClick = ::mic) { Icon(Icons.Outlined.Mic, "Tap to speak or finish") }
-                        IconButton(onClick = { if (vm.busy) vm.brain.stop() else { val text = input; input = ""; submit(text) } }) { Icon(if (vm.busy) Icons.Outlined.Stop else Icons.Outlined.Send, if (vm.busy) "Stop response" else "Send") }
+                        IconButton(onClick = { if (vm.busy) stopResponse() else { val text = input; input = ""; submit(text) } }) { Icon(if (vm.busy) Icons.Outlined.Stop else Icons.Outlined.Send, if (vm.busy) "Stop response" else "Send") }
                     }
                 }
                 NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
@@ -677,7 +705,7 @@ class MainActivity : FragmentActivity() {
                 TextButton(onClick = { voice.conversation = false; voice.speak(prompts[index]) }) { Text("Hear question") }
                 Button(onClick = {
                     if (voice.listening && voiceTarget != null) { voice.finishListening(); return@Button }
-                    voice.stop(); voiceMode = false; stopVoiceSession()
+                    resumeMic++; voice.stop(); voiceMode = false; stopVoiceSession()
                     voiceTarget = { answer = it }
                     mic()
                 }, enabled = !vm.busy) { Text(if (voice.listening) "Finish answer" else "Record answer") }
@@ -1024,7 +1052,7 @@ class MainActivity : FragmentActivity() {
                 Slider(vm.speechRate, vm::rate, valueRange = .6f..1.4f)
                 OutlinedButton(onClick = { voice.conversation = false; voice.speak(if (vm.language.startsWith("hi")) "नमस्ते, मैं फ्राइडे हूँ। कृपया आवाज़ की गति और स्पष्टता जाँचें।" else "Hello, I am Friday. Please check my voice speed and clarity.") }) { Text("Preview selected voice") }
                 Text(voiceStatus, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { voice.stop(); voiceMode = false; stopVoiceSession() }) { Text("Stop audio") }
+                TextButton(onClick = { resumeMic++; voice.stop(); voiceMode = false; stopVoiceSession() }) { Text("Stop audio") }
                 SettingToggle("Speak Friday's replies", vm.speakReplies) { vm.speech(it); if (!it) voice.stop() }
                 SettingToggle("Use saved preferences in AI chat", vm.useMemory, vm::memory)
                 SettingToggle("Mint accent", vm.accentMint, vm::theme)
@@ -1098,19 +1126,19 @@ class MainActivity : FragmentActivity() {
                 OutlinedButton(onClick = { voice.speak(if (vm.language.startsWith("hi")) "नमस्ते, मैं फ्राइडे हूँ।" else "Hello, I am Friday. If you can hear this clearly, voice playback is working.") }) { Text("Test voice playback") }
                 OutlinedButton(onClick = {
                     if (voice.listening && voiceTarget != null) voice.finishListening() else {
-                        voice.stop(); voiceMode = false; stopVoiceSession()
+                        resumeMic++; voice.stop(); voiceMode = false; stopVoiceSession()
                         voiceTarget = { voiceStatus = "Microphone passed • received ${it.length} characters" }
                         mic()
                     }
                 }) { Text("Test microphone") }
-                OutlinedButton(onClick = { voice.stop(); voiceMode = false; voiceTarget = null; stopVoiceSession() }) { Text("Stop playback / listening") }
+                OutlinedButton(onClick = { resumeMic++; voice.stop(); voiceMode = false; voiceTarget = null; stopVoiceSession() }) { Text("Stop playback / listening") }
                 OutlinedButton(onClick = { requestNotifications(); vm.save("task", "Friday reminder delivery test", System.currentTimeMillis() + 120000); vm.notice = "A test reminder is scheduled in about two minutes. Actual delivery must be checked on your phone." }) { Text("Schedule reminder delivery test") }
                 TextButton(onClick = { open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) { Text("Open battery settings") }
             }
             Panel("Local model") {
                 Text(vm.modelName); Text(vm.modelDiagnostic)
                 OutlinedButton(enabled = !vm.busy && vm.brain.installed(), onClick = vm::testModel) { Text("Run compatibility and speed test") }
-                if (vm.busy) TextButton(onClick = { vm.brain.stop() }) { Text("Stop generation") }
+                if (vm.busy) TextButton(onClick = { stopResponse() }) { Text("Stop generation") }
             }
             Panel("Acceptance checks & update identity") { DeviceChecksPanel() }
             Button(onClick = { refresh++ }) { Text("Refresh status") }
