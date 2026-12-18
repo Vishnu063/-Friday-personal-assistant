@@ -169,8 +169,7 @@ class MainActivity : FragmentActivity() {
         voice = Voice(this, { voiceStatus = it }, ::receivedTranscript, { partialTranscript = it })
         ContextCompat.registerReceiver(this, voiceSessionReceiver, IntentFilter(VoiceSessionService.ACTION_STOPPED), ContextCompat.RECEIVER_NOT_EXPORTED)
         setContent {
-            val primary = if (vm.accentMint) Color(0xFF70E1D2) else Color(0xFFBAAAFF)
-            MaterialTheme(colorScheme = darkColorScheme(primary = primary, secondary = Color(0xFF70E1D2), background = Color(0xFF10121D), surface = Color(0xFF191D2E), surfaceVariant = Color(0xFF242A40))) {
+            MaterialTheme(colorScheme = fridayColors(vm.accentMint)) {
                 LaunchedEffect(vm.appLock, vm.privacyMode, exportPasswordDialog, pendingEncrypted) {
                     if (vm.appLock || vm.privacyMode || exportPasswordDialog || pendingEncrypted != null) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
                     else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
@@ -491,15 +490,13 @@ class MainActivity : FragmentActivity() {
 
     @Composable private fun FridayApp() {
         var input by rememberSaveable { mutableStateOf("") }
-        BackHandler(enabled = page != 9) { page = if (page >= 5 && page != 9) 3 else 9 }
-        Surface(Modifier.fillMaxSize()) {
+        BackHandler(enabled = page != 9) { page = if (page in 5..8 || page == 10) 3 else 9 }
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (voice.listening || vm.busy || voiceStatus.startsWith("Speaking")) {
-                        CircularProgressIndicator(Modifier.size(34.dp), color = if (voice.listening) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary, strokeWidth = 3.dp)
-                    } else Box(Modifier.size(34.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = .14f), CircleShape), contentAlignment = Alignment.Center) { Text("F", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) { Text("FRIDAY", fontWeight = FontWeight.Bold, letterSpacing = 4.sp); Text(when { vm.busy -> "Thinking locally…"; voiceStatus.startsWith("Speaking") -> "Speaking"; voice.listening -> "Microphone active"; else -> "Your space. Your assistant." }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    Signal(voice.listening || vm.busy || voiceStatus.startsWith("Speaking"), Modifier.size(32.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) { Text("FRIDAY", fontWeight = FontWeight.Bold, letterSpacing = 4.sp); Text(when { vm.busy -> "Thinking locally…"; voiceStatus.startsWith("Speaking") -> "Speaking"; voice.listening -> "Microphone active"; else -> if (vm.brain.installed()) "Local AI available" else "Offline tools" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (voice.listening || voiceStatus.startsWith("Speaking") || voiceMode || voiceStatus.startsWith("Preparing speech") || vm.busy) {
                         TextButton(onClick = { resumeMic++; voice.stop(); voiceMode = false; stopVoiceSession(); voiceTarget = null }) { Text("Stop voice") }
                     }
@@ -532,19 +529,24 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 if (page == 0) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    var options by rememberSaveable { mutableStateOf(false) }
+                    if (options) Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(if (vm.privacyMode) "Private chat • explicit Save actions still save" else "Chat history on", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                         Switch(vm.privacyMode, onCheckedChange = { discardTranscript(); vm.privacy(it) }, enabled = !vm.busy)
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(voiceStatus, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                        IconButton(onClick = { options = !options }) { Icon(Icons.Outlined.Tune, "Privacy and dictation options") }
                         Text("Conversation", style = MaterialTheme.typography.labelSmall)
                         Switch(voiceMode, onCheckedChange = { voiceMode = it; voice.conversation = it; if (!it) { voice.stop(); stopVoiceSession() } }, modifier = Modifier.padding(start = 6.dp))
                     }
                     if (voiceMode && !vm.speakReplies) Text("Enable spoken replies in Settings to continue automatically.", Modifier.padding(horizontal = 14.dp))
                     if (voiceMode && dictation.review) Text("Review each transcript and tap Send to continue.", Modifier.padding(horizontal = 14.dp))
                     if (partialTranscript.isNotBlank()) Text("Heard: ${partialTranscript.take(300)}", Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.bodySmall)
-                    Row(Modifier.padding(horizontal = 14.dp)) {
+                    if (!options && (vm.privacyMode || longDictation)) Text(
+                        listOfNotNull(if (vm.privacyMode) "Private chat" else null, if (longDictation) "Long dictation" else null).joinToString(" • "),
+                        Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.secondary)
+                    if (options) Row(Modifier.padding(horizontal = 14.dp)) {
                         Text("Long dictation (collect phrases)", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                         Switch(longDictation, { discardTranscript(); longDictation = it; if (it) { voiceMode = false; stopVoiceSession() } })
                     }
@@ -563,9 +565,9 @@ class MainActivity : FragmentActivity() {
                         IconButton(onClick = { if (vm.busy) stopResponse() else { val text = input; input = ""; submit(text) } }) { Icon(if (vm.busy) Icons.Outlined.Stop else Icons.Outlined.Send, if (vm.busy) "Stop response" else "Send") }
                     }
                 }
-                NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
-                    listOf(Triple("Home", Icons.Outlined.Home, 9), Triple("Search", Icons.Outlined.Search, 11), Triple("Tasks", Icons.Outlined.CheckCircleOutline, 1), Triple("Tools", Icons.Outlined.GridView, 3)).forEach { (name, icon, index) ->
-                        NavigationBarItem(selected = page == index || (index == 9 && page == 0), onClick = { page = index }, icon = { Icon(icon, name) }, label = { Text(name) })
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0)) {
+                    listOf(Triple("Home", Icons.Outlined.Home, 9), Triple("Chat", Icons.Outlined.ChatBubbleOutline, 0), Triple("Search", Icons.Outlined.Search, 11), Triple("Tasks", Icons.Outlined.CheckCircleOutline, 1), Triple("Tools", Icons.Outlined.GridView, 3)).forEach { (name, icon, index) ->
+                        NavigationBarItem(selected = page == index || (index == 3 && page in listOf(2, 5, 6, 7, 8, 10, 13)) || (index == 9 && page == 12), onClick = { page = index }, icon = { Icon(icon, name) }, label = { Text(name) })
                     }
                 }
             }
@@ -616,7 +618,7 @@ class MainActivity : FragmentActivity() {
         var expanded by rememberSaveable { mutableStateOf(false) }
         var routineAlerts by remember { mutableStateOf(RoutineReminders.enabled(this@MainActivity)) }
         val routine = com.friday.assistant.routine.SevenDayRoutine
-        Panel("My Life • 5 AM routine") {
+        Panel("Daily routine") {
             Text("Wake 5:00 AM  •  Sleep 9:00 PM", color = MaterialTheme.colorScheme.primary)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = routineAlerts, onCheckedChange = { enabled ->
@@ -777,23 +779,35 @@ class MainActivity : FragmentActivity() {
         }
     }
     @Composable private fun HomePage() {
-        Page("Hello. What do you need?", "Quick tools first. AI only when you ask for it.") {
-            FridayCharacterAvatar(vm.characterId, Modifier.size(108.dp), animate = true)
-            Button(onClick = { page = 0; mic() }, modifier = Modifier.fillMaxWidth().height(64.dp)) { Icon(Icons.Outlined.Mic, null); Spacer(Modifier.width(10.dp)); Text("Talk to Friday", style = MaterialTheme.typography.titleMedium) }
-            OutlinedButton(onClick = { page = 0 }, modifier = Modifier.fillMaxWidth()) { Text("Type a message") }
-            Hint("Test microphone and speaker", "Check voice without an AI model", Icons.Outlined.Mic) { page = 8 }
-            Hint("Today and this week", "Next activity, open tasks and habit streak", Icons.Outlined.WbSunny) { page = 12 }
-            Hint("Speaking practice", "Check fillers and repeated words", Icons.Outlined.RecordVoiceOver) { page = 13 }
-            LifeRoutineCard()
-            Hint("Search the web", "Find answers in your browser without AI", Icons.Outlined.Search) { page = 11 }
-
-            Hint("Notes & memory", "Save an idea or find a preference", Icons.Outlined.Bookmarks) { page = 2 }
-            Hint("Tools", "Phone, documents, career and projects", Icons.Outlined.GridView) { page = 3 }
-            Panel("Ready when you are") {
-                Text(if (vm.brain.installed()) "Local AI available • ${if (vm.compactMode) "compact context" else "balanced context"}" else "Basic tools ready. Add a model in Settings for AI questions.")
-                Text("Try: note buy groceries • remind me in 10 minutes to study • show my notes • what time is it", style = MaterialTheme.typography.bodySmall)
-                Text("Notes, tasks and phone commands don't load AI. Models unload on background or after 45 seconds idle. Memory use still depends on your phone and model.", style = MaterialTheme.typography.bodySmall)
+        val palette = MaterialTheme.colorScheme
+        val hour = java.time.LocalTime.now().hour
+        val greeting = when (hour) { in 5..11 -> "Good morning"; in 12..16 -> "Good afternoon"; else -> "Good evening" }
+        val tasks = remember(vm.revision) { vm.store.countOpenTasks() }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(java.text.SimpleDateFormat("EEEE, d MMMM", java.util.Locale.getDefault()).format(Date()).uppercase(),
+                color = palette.secondary, style = MaterialTheme.typography.labelMedium, letterSpacing = 1.5.sp)
+            Text(greeting, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
+            VoiceHero(vm.characterId, when {
+                voice.listening -> "Listening"
+                voiceStatus.startsWith("Speaking") -> "Speaking"
+                vm.busy -> "Working locally"
+                else -> "Ready to talk"
+            }, voice.listening || vm.busy || voiceStatus.startsWith("Speaking"),
+                if (vm.autoLanguage) "EN + हिन्दी" else if (vm.language.startsWith("hi")) "हिन्दी" else "EN",
+                { page = 0; mic() }, { page = 0 })
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                QuickAction("My day", if (tasks == 1) "1 open task" else "$tasks open tasks", Icons.Outlined.WbSunny, Color(0xFFFFCD83)) { page = 12 }
+                QuickAction("Voice check", "Mic and speaker", Icons.Outlined.GraphicEq, palette.secondary) { page = 8 }
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                QuickAction("Practise", "Speak and review", Icons.Outlined.RecordVoiceOver, palette.primary) { page = 13 }
+                QuickAction("Memory", "Notes and preferences", Icons.Outlined.Bookmarks, palette.tertiary) { page = 2 }
+            }
+            LifeRoutineCard()
+            Hint("Search the web", "Wikipedia and browser results", Icons.Outlined.Search) { page = 11 }
+            Hint("Tools", "Phone, documents, career and projects", Icons.Outlined.GridView) { page = 3 }
+            Spacer(Modifier.height(10.dp))
         }
     }
     @Composable private fun ChatPage(onSuggestion: (String) -> Unit) {
@@ -818,7 +832,7 @@ class MainActivity : FragmentActivity() {
             }
             items(vm.messages) { line ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = if (line.role == "You") Arrangement.End else Arrangement.Start) {
-                    Surface(color = if (line.role == "You") MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 330.dp)) {
+                    Surface(color = if (line.role == "You") MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface, shape = if (line.role == "You") RoundedCornerShape(20.dp, 20.dp, 5.dp, 20.dp) else RoundedCornerShape(20.dp, 20.dp, 20.dp, 5.dp), modifier = Modifier.widthIn(max = 330.dp)) {
                         Column(Modifier.padding(14.dp)) { Text(line.role.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary); Spacer(Modifier.height(6.dp)); SelectionContainer { Text(line.text, style = MaterialTheme.typography.bodyMedium) }; if (line.role.contains("AI suggestion")) Text("Local AI suggestion • verify important decisions", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary) }
                     }
                 }
@@ -857,7 +871,7 @@ class MainActivity : FragmentActivity() {
     @Composable private fun TasksPage() {
         var text by rememberSaveable { mutableStateOf("") }
         var due by rememberSaveable { mutableLongStateOf(0) }
-        Page("Make room for today", "A simple list, with a nudge when you need it.") {
+        Page("Tasks", "A simple list, with a nudge when you need it.") {
             Panel("Add a task") {
                 OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("What do you need to do?") })
                 TextButton(onClick = { pickDue { due = it } }) { Icon(Icons.Outlined.NotificationsNone, null); Text(if (due == 0L) " Add reminder" else " " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(due))) }
@@ -883,7 +897,7 @@ class MainActivity : FragmentActivity() {
     @Composable private fun MemoryPage() {
         var text by rememberSaveable { mutableStateOf("") }
         var kind by rememberSaveable { mutableStateOf("note") }
-        Page("Keep what matters", "Your notes and preferences, easy to find and forget.") {
+        Page("Notes and memory", "Your notes and preferences, easy to find and forget.") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = kind == "note", onClick = { kind = "note" }, label = { Text("Notes") })
                 FilterChip(selected = kind == "memory", onClick = { kind = "memory" }, label = { Text("Preferences") })
@@ -927,7 +941,7 @@ class MainActivity : FragmentActivity() {
         var job by rememberSaveable { mutableStateOf("") }
         var jobTitle by rememberSaveable { mutableStateOf("") }
         var match by rememberSaveable { mutableStateOf("") }
-        Page("A few extra hands", "Choose a tool. Friday asks before accessing anything.") {
+        Page("Tools", "Choose a tool. Friday asks before accessing anything.") {
             Hint("Notes & memory", "Save, find or edit your notes and preferences", Icons.Outlined.Bookmarks) { page = 2 }
             Hint("Career dashboard", "Pune jobs, application stages and follow-ups", Icons.Outlined.WorkOutline) { page = 5 }
             Hint("Interview coach", "Voice answers, feedback and revision", Icons.Outlined.RecordVoiceOver) { page = 6 }
@@ -1094,7 +1108,7 @@ class MainActivity : FragmentActivity() {
                 vm.trash.take(50).forEach { entry -> Row(verticalAlignment = Alignment.CenterVertically) { Text("${entry.kind}: ${entry.text.take(90)}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall); TextButton(onClick = { vm.restoreItem(entry) }) { Text("Restore") } } }
                 OutlinedButton(enabled = vm.trash.isNotEmpty(), onClick = { destructive = "Empty trash" }) { Text("Empty trash permanently") }
             }
-            Text("Friday 0.3 • Android preview\nDevice validation is required before relying on voice, AI or reminders. OpenClaw and Ollama are not dependencies.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Friday 0.8 • Android preview\nDevice validation is required before relying on voice, AI or reminders. OpenClaw and Ollama are not dependencies.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     private fun openSearchOrLink(value: String) {
