@@ -28,7 +28,9 @@ class FridayModel(application: Application) : AndroidViewModel(application) {
     var busy by mutableStateOf(false); private set
     var streaming by mutableStateOf(""); private set
     var notice by mutableStateOf("")
-    var speechText by mutableStateOf(""); private set
+    private var speechText = ""
+    var speechRequest by mutableLongStateOf(0L); private set
+    fun takeSpeech(): String = speechText.also { speechText = "" }
     var modelName by mutableStateOf(if (brain.installed()) prefs.getString("model", "Imported model").orEmpty() else "No model installed"); private set
     var language by mutableStateOf(prefs.getString("language", "en-IN").orEmpty()); private set
     var speakReplies by mutableStateOf(prefs.getBoolean("speak", true)); private set
@@ -124,7 +126,7 @@ class FridayModel(application: Application) : AndroidViewModel(application) {
     init { store.pendingTasks().forEach { runCatching { Reminders.schedule(application, it.id, it.due) } } }
     fun onboard() { onboarded = true; prefs.edit().putBoolean("onboarded", true).apply() }
     fun language(value: String) { language = value; prefs.edit().putString("language", value).apply() }
-    fun speech(value: Boolean) { speakReplies = value; prefs.edit().putBoolean("speak", value).apply() }
+    fun speech(value: Boolean) { if (!value) speechText = ""; speakReplies = value; prefs.edit().putBoolean("speak", value).apply() }
     fun memory(value: Boolean) { useMemory = value; prefs.edit().putBoolean("memory", value).apply() }
     fun theme(value: Boolean) { accentMint = value; prefs.edit().putBoolean("mint", value).apply() }
     fun resume(value: String) { resume = value.take(12000); prefs.edit().putString("resume", resume).apply() }
@@ -148,7 +150,8 @@ class FridayModel(application: Application) : AndroidViewModel(application) {
         val role = if (ai) "Friday • AI suggestion" else "Friday"
         messages = (messages + ChatLine(role, text)).takeLast(40)
         if (persist && !privacyMode) store.chat(role, text)
-        speechText = ""; if (foreground) speechText = text
+        speechText = if (foreground && speakReplies) text else ""
+        speechRequest++
     }
     fun briefing(): String {
         val tasks = store.openTasks(8)

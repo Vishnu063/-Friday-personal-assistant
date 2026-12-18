@@ -37,7 +37,25 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
     private var tone: ToneGenerator? = null
     private var finishRequested = false
     private var listeningReady = false
-    private var preferSystemRecognizer = false
+    private val inputTimeout = Handler(Looper.getMainLooper())
+    private fun releaseRecognizer() {
+        inputTimeout.removeCallbacksAndMessages(null)
+        val old = recognizer
+        recognizer = null
+        runCatching { old?.cancel() }
+        runCatching { old?.destroy() }
+        endInput()
+    }
+    private fun awaitTranscript(token: Int) {
+        inputTimeout.removeCallbacksAndMessages(null)
+        inputTimeout.postDelayed({
+            if (session == token && listening) {
+                session++
+                releaseRecognizer()
+                status("No transcript received. Tap the mic to try again.")
+            }
+        }, 12000)
+    }
     var listening = false; private set
     var sounds = false
     var quiet = false
@@ -51,7 +69,14 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
         listening = false; listeningReady = false; finishRequested = false; partial("")
         focus?.let { audio.abandonAudioFocusRequest(it) }; focus = null
     }
-    fun finishListening() { if (listening) { finishRequested = true; if (listeningReady) recognizer?.stopListening() else status("Starting microphone… please wait.") } }
+    fun finishListening() {
+        if (!listening || finishRequested) return
+        finishRequested = true
+        if (listeningReady) {
+            awaitTranscript(session)
+            runCatching { recognizer?.stopListening() }
+        } else status("Starting microphone… please wait.")
+    }
     var foreground = true
     var conversation = false
     var language = "en-IN"
@@ -87,70 +112,98 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
             } }
         })
     }
-    fun listen() {
+    fun listen() = startInput(systemRetry = false)
+    private fun startInput(systemRetry: Boolean) {
         if (!foreground || closed) return
         if (offlineOnly && !onDevice) { status("On-device recognition is unavailable. Disable strict offline recognition or type instead."); return }
-        endInput(); listening = true
+        if (systemRetry && offlineOnly) return
+        val local = onDevice && !systemRetry
+        val currentSession = ++session
+        releaseRecognizer()
+        listening = true
         status("Starting microphone…")
         utterance = ""; pendingSpeech = null; chunks.clear()
-        val currentSession = ++session
         timers.removeCallbacksAndMessages(null); tts?.stop()
-        recognizer?.cancel(); recognizer?.destroy(); recognizer = null
-        if (!SpeechRecognizer.isRecognitionAvailable(context) && !onDevice) { endInput(); status("No speech recognizer installed. You can type instead."); return }
+        if (!local && !SpeechRecognizer.isRecognitionAvailable(context)) { endInput(); status("No speech recognizer installed. You can type instead."); return }
         if (quiet) {
             focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setOnAudioFocusChangeListener { change -> if (change < 0) stop() }.build()
+                .setOnAudioFocusChangeListener { change -> if (change < 0 && session == currentSession && listening) stop() }.build()
             val granted = runCatching { audio.requestAudioFocus(focus!!) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
             if (!granted) { endInput(); status("Audio focus unavailable. Pause other media or turn off Ask other media to pause, then retry."); return }
         }
-        recognizer = if (onDevice && !preferSystemRecognizer && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(context) else SpeechRecognizer.createSpeechRecognizer(context)
-        recognizer?.setRecognitionListener(object : RecognitionListener {
+        fun failed(error: Int) {
+            if (currentSession != session || !foreground || closed) return
+            val retry = RecognitionPolicy.retrySystem(local, offlineOnly, finishRequested, listeningReady, error)
+            val token = ++session
+            releaseRecognizer()
+            if (retry && SpeechRecognizer.isRecognitionAvailable(context)) {
+                status("On-device speech unavailable. Trying system recognizer…")
+                handler.post {
+                    if (session == token && foreground && !closed && !offlineOnly) startInput(systemRetry = true)
+                }
+                return
+            }
+            status(when (error) {
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that. Tap mic to retry."
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow microphone access for Friday in Android settings."
+                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "Install the $language recognition pack or change Friday's language."
+                SpeechRecognizer.ERROR_AUDIO -> "Microphone unavailable. Close other recording apps and retry."
+                else -> "Voice unavailable (code $error). Check Android speech services and retry."
+            })
+        }
+        val listener = object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { if (currentSession == session) {
+                inputTimeout.removeCallbacksAndMessages(null)
                 listeningReady = true; beep()
-                status(if (onDevice && !preferSystemRecognizer) "Listening • on-device" else "Listening • system provider may use internet")
-                if (finishRequested) recognizer?.stopListening()
+                status(if (local) "Listening • on-device" else "Listening • system provider may use internet")
+                if (finishRequested) {
+                    awaitTranscript(currentSession)
+                    runCatching { recognizer?.stopListening() }
+                }
             } }
             override fun onBeginningOfSpeech() { if (currentSession == session) status("Hearing you…") }
             override fun onRmsChanged(rmsdB: Float) = Unit
             override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() { if (currentSession == session) status("Transcribing…") }
-            override fun onError(error: Int) {
-                if (currentSession != session || !foreground || closed) return
-                session++; endInput()
-                // Some phones report an on-device provider but close it immediately.
-                // Retry once using Android's default recognizer, unless strict offline was requested.
-                if (onDevice && !preferSystemRecognizer && !offlineOnly &&
-                    (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_SERVER ||
-                     error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
-                     error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)) {
-                    preferSystemRecognizer = true
-                    recognizer?.destroy(); recognizer = null
-                    status("On-device speech unavailable. Trying system recognizer…")
-                    handler.post { if (foreground && !closed) listen() }
-                    return
-                }
-                status(when (error) { SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that. Tap mic to retry."; SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is needed for voice."; else -> "Voice unavailable (code $error). Try typing or changing language." })
-                recognizer?.destroy(); recognizer = null
-            }
+            override fun onEndOfSpeech() { if (currentSession == session) { awaitTranscript(currentSession); status("Transcribing…") } }
+            override fun onError(error: Int) = failed(error)
             override fun onResults(results: Bundle?) {
                 if (!foreground || closed || currentSession != session) return
                 session++
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                recognizer?.destroy(); recognizer = null; endInput(); beep(true); status("Ready")
-                if (text != null) result(text)
+                releaseRecognizer()
+                if (text.isNullOrBlank()) status("Didn't catch that. Tap mic to retry.")
+                else { beep(true); status("Ready"); result(text) }
             }
             override fun onPartialResults(partialResults: Bundle?) {
                 if (currentSession == session && listening && foreground && !closed) partial(partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().take(6000))
             }
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
-        })
-        runCatching { recognizer?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE, language).putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, offlineOnly).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true).apply { if (Build.VERSION.SDK_INT >= 33) putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(vocabulary)) }) }
-            .onFailure { recognizer?.destroy(); recognizer = null; endInput(); status("Could not start voice. Try typing.") }
+        }
+        try {
+            val provider = if (local && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                else SpeechRecognizer.createSpeechRecognizer(context)
+            recognizer = provider
+            provider.setRecognitionListener(listener)
+            inputTimeout.postDelayed({ failed(SpeechRecognizer.ERROR_CLIENT) }, 8000)
+            provider.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, offlineOnly)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                if (Build.VERSION.SDK_INT >= 33 && vocabulary.isNotEmpty())
+                    putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(vocabulary))
+            })
+        } catch (_: SecurityException) {
+            failed(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+        } catch (_: RuntimeException) {
+            failed(SpeechRecognizer.ERROR_CLIENT)
+        }
     }
     fun speak(text: String) {
         if (!foreground || closed || text.isBlank()) return
-        if (listening) { session++; recognizer?.cancel(); recognizer?.destroy(); recognizer = null; endInput() }
+        session++
+        if (listening) releaseRecognizer()
         if (tts == null) {
             pendingSpeech = text
             runCatching { createTts() }.onFailure { pendingSpeech = null; tts = null; ready = false; status("Could not start the speech engine. Check Android voice settings.") }
@@ -163,7 +216,7 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
         if (engine.setLanguage(Locale.forLanguageTag(language)) < 0) { status("Install the $language voice in Android TTS settings."); return }
         if (offlineOnly) {
             val local = engine.voices?.firstOrNull { !it.isNetworkConnectionRequired && it.locale.language == Locale.forLanguageTag(language).language }
-            if (local == null) { status("No offline TTS voice for $language. Install one in Android voice settings."); return }; engine.voice = local
+            if (local == null) { status("No offline TTS voice for $language. Install one in Android voice settings."); return }; if (engine.setVoice(local) != TextToSpeech.SUCCESS) { status("Unable to load the offline voice for $language."); return }
         }
         engine.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         engine.setSpeechRate(rate.coerceIn(.6f, 1.4f))
@@ -179,7 +232,13 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
             status("Speech engine could not play this reply. Check Android voice settings.")
         }
     }
-    fun stop() { endInput(); utterance = ""; pendingSpeech = null; chunks.clear(); session++; conversation = false; timers.removeCallbacksAndMessages(null); recognizer?.cancel(); recognizer?.destroy(); recognizer = null; tts?.stop(); status("Ready") }
+    fun stop() {
+        session++
+        releaseRecognizer()
+        utterance = ""; pendingSpeech = null; chunks.clear(); conversation = false
+        timers.removeCallbacksAndMessages(null)
+        tts?.stop(); status("Ready")
+    }
     fun releaseSpeech() { stop(); speechGeneration++; tts?.shutdown(); tts = null; ready = false }
     fun health() = "Recognition: ${if (onDevice) "on-device available" else if (SpeechRecognizer.isRecognitionAvailable(context)) "system provider available" else "missing"}\nTTS: ${if (ready) "loaded" else "loads when needed"}"
     fun destroy() { closed = true; releaseSpeech(); handler.removeCallbacksAndMessages(null); tone?.release(); tone = null }
