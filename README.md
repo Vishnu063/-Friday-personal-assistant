@@ -4,19 +4,36 @@
 
 A calm, private space to talk, remember, plan and get things done. **No Ollama, OpenClaw, paid AI API key or always-on computer required.**
 
-> **Early Android preview (0.7).** Native Kotlin + Jetpack Compose. The APK does not contain an AI model. Basic tools work immediately; AI chat needs a compatible model imported on the phone. Voice, model speed and accessibility behaviour need testing on your actual device. This is not a claim of ChatGPT-equivalent voice or reasoning.
+> ## 0.8 Android source preview
+
+Build this revision before testing. The 0.7 download below predates these changes.
+
+- Home → Test microphone and speaker. Allow microphone access and try “Hello Friday” in **Test microphone**. Only the transcript length is shown. **Test voice playback** checks Android TTS separately. Both checks work without an AI model. In chat, send the reviewed transcript when review is enabled. Tap Stop voice to end a session.
+- Settings → Auto Hindi / English voice. Android 14+ providers can switch recognition languages when both packs are available. Playback selects a language by script, so Romanized Hindi can sound English. Turn this off and choose Hindi or English if your provider has trouble. Strict offline blocks system fallback. Recognition is limited to one minute per turn. “Hey Friday” is a prefix after starting the mic, not a wake word.
+- Try “Remind me tomorrow at 6 PM to study”, “Remind me at 18:30 to walk”, “मेरा दिन बताओ”, “yaad rakho I prefer short answers”, “weekly review”, “I parked at gate B”, “where did I park?”, “open alarms”, “open calendar”, “open Wi-Fi settings” or “play music”. Times without AM/PM use 24 hours. Unqualified times mean the next occurrence. Phone app availability varies.
+- Home → Today and this week shows the next routine step, open tasks and seven days of habit checkmarks. Optional morning and evening routine notifications open this page silently. Speaking practice counts possible fillers and adjacent repetitions in a temporary transcript. It does not measure pronunciation.
+- Select a local AI tone in Settings. Review imported text in Tools before using translation, error explanation or reply drafting. These features require a working local model. Use Search to explicitly request linked Wikipedia introductions or open browser shortcuts for weather, jobs, news or comparisons.
+- Test the offline helpers independently with a JDK from the repository root:
+
+```sh
+mkdir -p build/checks
+javac -d build/checks app/src/main/java/com/friday/assistant/FridayTools.java app/src/test/java/com/friday/assistant/FridayToolsChecks.java
+java -cp build/checks com.friday.assistant.FridayToolsChecks
+```
+
+**Earlier Android preview (0.7).** Native Kotlin + Jetpack Compose. The APK does not contain an AI model. Basic tools work immediately; AI chat needs a compatible model imported on the phone. Voice, model speed and accessibility behaviour need testing on your actual device. This is not a claim of ChatGPT-equivalent voice or reasoning.
 
 [Download build](https://github.com/Vishnu063/-Friday-personal-assistant/actions/workflows/android.yml) · [Setup guide](docs/SETUP.md) · [Privacy](docs/PRIVACY.md) · [Device checklist](docs/DEVICE_TESTING.md) · [Architecture](docs/ARCHITECTURE.md)
 
 **Verified v0.7 preview:** [download Friday 0.7.0 APK ZIP](https://github.com/Vishnu063/-Friday-personal-assistant/actions/runs/39496641550/artifacts/12297633876). All 53 Android unit tests, four Python companion tests, Android lint and APK build passed; [validation record](docs/VALIDATION.md). Floating-window appearance/behavior, phone audio, live LinkedIn pairing and private signing-key setup still require owner/device checks.
 
-## Reliability improvement — active AI inference
+## Earlier reliability improvement — active AI inference (0.7)
 
 Friday now avoids calling the local model's stop/unload operation merely because the Android activity briefly moves to the background **while a response is being generated**. This targets a possible source of the reported **“Task cancelled”** behavior during transient app switches. Existing explicit user-initiated Stop and lifecycle cleanup remain separate. This is a focused source-code mitigation, **not proof** that all cancellations or device-specific crashes are fixed.
 
 **Validation still required:** GitHub Actions Android build, model compatibility test on the phone, microphone start/stop test, spoken response, app background/foreground during generation, and stable signing/backup before APK replacement. Search remains browser-based; there is no live web-answer summarizer or automatic routine reminders. A clean, legible font and a polished home layout remain design follow-ups.
 
-## Search and AI response diagnostics (source update)
+## Earlier search and AI response diagnostics (0.7)
 
 - **Search tab** in the bottom navigation and a **Search the web** shortcut on Home open Google results in the phone browser. Search does not require a local AI model and does not inject web results into chat.
 - When local AI generation fails or is cancelled, Friday now adds an explanatory assistant message in chat rather than leaving only the user's message. It also displays a troubleshooting notice and points to **Diagnostics → model test**.
@@ -108,7 +125,7 @@ A [signed-release workflow](docs/RELEASE_SIGNING.md) is prepared; its private si
 | Camera & screenshots | Camera preview or selected image → on-device Latin/Hindi OCR → editable text |
 | Job helper | Saved resume, skill keyword comparison, application tracker and local LinkedIn referral draft/history review; no automatic messages |
 | DevOps helper | Interview prompt and log-analysis chat; no shell access or automatic infrastructure changes |
-| Web | Open an explicit query in your browser; the local model has no live search tool |
+| Web | Request Wikipedia excerpts directly or open a browser query; the local model has no live search tool |
 | Personalisation | Animated Friday orb, violet/mint accent, voice language and speech toggle |
 | Data controls | Password-encrypted backup/restore, legacy JSON export/restore; clear chat, erase personal data, remove AI model separately |
 

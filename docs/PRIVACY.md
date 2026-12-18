@@ -2,6 +2,12 @@
 
 Friday's chat model runs on your phone. There is no cloud LLM client or chat-upload feature. **v0.2 adds internet permission for an optional model-file download that you explicitly review and start; third-party OCR SDK networking must also be considered.** Friday implements no background model download, chat/screen/resume uploader or app analytics client. However, Google ML Kit collects device/app information and SDK performance/usage metrics under its own terms. Its OCR image inputs and recognised outputs are processed on-device and are not sent to Google according to its disclosure: https://developers.google.com/ml-kit/android-data-disclosure and https://developers.google.com/ml-kit/terms. The app explains this before first OCR use. SDK initialisation behaviour and Android providers are outside the local chat model; this is not a zero-telemetry guarantee. Android speech/TTS, browsers and apps you open have their own provider policies.
 
+## 0.8 voice practice and lookup
+
+The optional Wikipedia button sends the typed query and language to Wikipedia over HTTPS. Its servers can see the IP address. Only article excerpts and links are displayed, without sending them to the command parser or AI. Browser shortcuts pass the requested query to the browser. Neither action is required for offline commands. Strict offline voice applies to speech, not these separate network actions.
+
+Speaking practice and the microphone check skip Friday's dictation history, model, chat and action parser. System speech provider policies still apply. The weekly review reads local routine checkmarks. Parking descriptions are explicit saved notes, without GPS access. Erasing personal data also clears routine checkmarks and cancels routine alerts.
+
 ## Private chat
 
 The Chat privacy switch clears the displayed session, excludes new chat turns from SQLite history and excludes saved preferences/recent saved chat from those AI prompts. Turning privacy off restores the saved chat view. Private messages remain temporarily in process memory while displayed; this is not secure memory wiping. Selecting explicit Save actions still persists the selected note/task/preference/practice entry. Export contains persisted data only. Private document/screen explanations also remain excluded from saved history and subsequent context.

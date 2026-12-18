@@ -42,6 +42,14 @@ class FridayModel(application: Application) : AndroidViewModel(application) {
     var privacyMode by mutableStateOf(false); private set
     var trash by mutableStateOf(store.entries(trash = true, limit = 50)); private set
     var lastDeleted by mutableStateOf<Entry?>(null); private set
+    var autoLanguage by mutableStateOf(prefs.getBoolean("autoLanguage", false)); private set
+    fun autoLanguage(enabled: Boolean) { autoLanguage = enabled; prefs.edit().putBoolean("autoLanguage", enabled).apply() }
+    var tone by mutableStateOf(prefs.getString("assistantTone", "Friendly") ?: "Friendly"); private set
+    fun selectTone(value: String) {
+        if (value !in listOf("Friendly", "Professional", "Coach", "Playful")) return
+        tone = value
+        prefs.edit().putString("assistantTone", value).apply()
+    }
     var offlineVoice by mutableStateOf(prefs.getBoolean("offlineVoice", false)); private set
     var backgroundVoice by mutableStateOf(prefs.getBoolean("backgroundVoice", false)); private set
     var speechRate by mutableFloatStateOf(prefs.getFloat("speechRate", 1f)); private set
@@ -153,6 +161,14 @@ class FridayModel(application: Application) : AndroidViewModel(application) {
         speechText = if (foreground && speakReplies) text else ""
         speechRequest++
     }
+    fun addReminder(task: String, due: Long) {
+        val id = store.add("task", task.trim(), due)
+        refresh()
+        val scheduled = runCatching { Reminders.schedule(getApplication(), id, due) }.isSuccess
+        val display = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(due))
+        reply(if (scheduled) "Reminder saved for $display. Allow notifications. Android may delay delivery."
+              else "Task saved, but scheduling failed. Check your reminder settings.")
+    }
     fun briefing(): String {
         val tasks = store.openTasks(8)
         val count = store.countOpenTasks()
@@ -165,6 +181,7 @@ class FridayModel(application: Application) : AndroidViewModel(application) {
         messages = (messages + ChatLine("You", if (ephemeral) "Explain selected content (not saved)" else question)).takeLast(40)
         if (!privateTurn) store.chat("You", question)
         idleJob?.cancel(); brain.compact = compactMode
+        brain.tone = tone
         busy = true; streaming = ""
         viewModelScope.launch {
             try {
@@ -172,10 +189,10 @@ class FridayModel(application: Application) : AndroidViewModel(application) {
                 reply(answer, !privateTurn, ai = true)
             } catch (error: CancellationException) {
                 notice = "AI response was cancelled. Try a shorter question, check Diagnostics → model test, or use Search."
-                messages = (messages + ChatLine("Friday", "I couldn't finish that response. My local AI was interrupted. Please try again or use Search.")).takeLast(40)
+                reply("I couldn't finish that response. My local AI was interrupted. Please try again or use Search.", persist = false)
             } catch (error: Exception) {
                 notice = "Local AI error: " + (error.message?.take(170) ?: "Try Diagnostics → model test.")
-                messages = (messages + ChatLine("Friday", "I couldn't generate a reply. Check Diagnostics → model test, or use Search for web results.")).takeLast(40)
+                reply("I couldn't generate a reply. Check Diagnostics → model test, or use Search for web results.", persist = false)
             }
             catch (error: LinkageError) { notice = "The local AI runtime is not compatible with this device. Other tools remain available." }
             finally { busy = false; streaming = ""; aiLoaded = brain.loaded; scheduleRelease() }
@@ -206,6 +223,8 @@ class FridayModel(application: Application) : AndroidViewModel(application) {
         store.pendingTasks().forEach { Reminders.cancel(getApplication(), it.id) }
         getApplication<Application>().stopService(android.content.Intent(getApplication(), CharacterOverlayService::class.java))
         characterPrefs.clear(); characterId = characterPrefs.selected.id
+        RoutineReminders.setEnabled(getApplication(), false)
+        getApplication<Application>().getSharedPreferences("friday_life_routine", 0).edit().clear().apply()
         store.clear(); referrals.clear(); linkedin.disconnect(); DeviceChecks(getApplication()).clear(); lastDeleted = null; messages = emptyList(); refresh(); resume(""); draftDocument = ""; speechText = ""; ScreenService.cancelRead()
         notice = "Chats, notes, tasks, memories, trash, career/project/practice/referral data and resume erased. Remove the model separately in Settings."
     }

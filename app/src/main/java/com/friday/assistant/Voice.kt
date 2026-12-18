@@ -80,11 +80,18 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
     var foreground = true
     var conversation = false
     var language = "en-IN"
+    var autoLanguage = false
     var offlineOnly = false
     var rate = 1f
     val onDevice get() = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
     private fun createTts() {
         val generation = ++speechGeneration
+        timers.postDelayed({
+            if (generation == speechGeneration && !ready && !closed && tts != null) {
+                releaseSpeech()
+                status("Speech engine did not start. Check Android text-to-speech settings.")
+            }
+        }, 10000)
         tts = TextToSpeech(context) { code -> handler.post {
             if (!closed && generation == speechGeneration) {
                 ready = code == TextToSpeech.SUCCESS
@@ -155,6 +162,9 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
         val listener = object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { if (currentSession == session) {
                 inputTimeout.removeCallbacksAndMessages(null)
+                inputTimeout.postDelayed({
+                    if (session == currentSession && listening && !finishRequested) finishListening()
+                }, 60000)
                 listeningReady = true; beep()
                 status(if (local) "Listening • on-device" else "Listening • system provider may use internet")
                 if (finishRequested) {
@@ -191,6 +201,10 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, offlineOnly)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                if (Build.VERSION.SDK_INT >= 34 && autoLanguage) {
+                    putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
+                    putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, arrayListOf("hi-IN", "en-IN"))
+                }
                 if (Build.VERSION.SDK_INT >= 33 && vocabulary.isNotEmpty())
                     putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(vocabulary))
             })
@@ -204,8 +218,10 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
         if (!foreground || closed || text.isBlank()) return
         session++
         if (listening) releaseRecognizer()
-        if (tts == null) {
+        if (tts == null || (!ready && pendingSpeech == null)) {
+            tts?.shutdown(); tts = null
             pendingSpeech = text
+            status("Preparing speech…")
             runCatching { createTts() }.onFailure { pendingSpeech = null; tts = null; ready = false; status("Could not start the speech engine. Check Android voice settings.") }
             return
         }
@@ -213,10 +229,11 @@ class Voice(private val context: Context, private val status: (String) -> Unit, 
         val engine = tts ?: return
         timers.removeCallbacksAndMessages(null)
         utterance = ""; chunks.clear(); engine.stop()
-        if (engine.setLanguage(Locale.forLanguageTag(language)) < 0) { status("Install the $language voice in Android TTS settings."); return }
+        val spokenLanguage = FridayTools.voiceLanguage(text, language, autoLanguage)
+        if (engine.setLanguage(Locale.forLanguageTag(spokenLanguage)) < 0) { status("Install the $spokenLanguage voice in Android TTS settings."); return }
         if (offlineOnly) {
-            val local = engine.voices?.firstOrNull { !it.isNetworkConnectionRequired && it.locale.language == Locale.forLanguageTag(language).language }
-            if (local == null) { status("No offline TTS voice for $language. Install one in Android voice settings."); return }; if (engine.setVoice(local) != TextToSpeech.SUCCESS) { status("Unable to load the offline voice for $language."); return }
+            val local = engine.voices?.firstOrNull { !it.isNetworkConnectionRequired && it.locale.language == Locale.forLanguageTag(spokenLanguage).language }
+            if (local == null) { status("No offline TTS voice for $spokenLanguage. Install one in Android voice settings."); return }; if (engine.setVoice(local) != TextToSpeech.SUCCESS) { status("Unable to load the offline voice for $spokenLanguage."); return }
         }
         engine.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         engine.setSpeechRate(rate.coerceIn(.6f, 1.4f))

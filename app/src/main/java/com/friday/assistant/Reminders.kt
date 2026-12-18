@@ -67,12 +67,18 @@ class RoutineReminderReceiver : BroadcastReceiver() {
         val step = com.friday.assistant.routine.SevenDayRoutine.schedule.getOrNull(index) ?: return
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("routine", "Friday daily routine", NotificationManager.IMPORTANCE_DEFAULT))
-        val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
+        val destination = Intent(context, MainActivity::class.java)
+        if (index == 0 || step.time == "19:30") destination.action = "com.friday.assistant.PLAN"
+        val open = PendingIntent.getActivity(context, 2000 + index, destination,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         manager.notify(9000 + index, NotificationCompat.Builder(context, "routine")
             .setSmallIcon(R.drawable.ic_friday)
             .setContentTitle("Friday • " + step.time)
-            .setContentText(step.title)
+            .setContentText(when {
+                index == 0 -> "Open your morning plan • " + step.title
+                step.time == "19:30" -> "Review your week and plan tomorrow"
+                else -> step.title
+            })
             .setContentIntent(open)
             .setAutoCancel(true)
             .build())
